@@ -117,6 +117,24 @@ def test_queue_does_not_merge_values_that_only_look_alike_once_serialised(
     assert mapping == {0: 0, 1: 1}
 
 
+def _nested(depth: int) -> dict[str, Any]:
+    content: dict[str, Any] = {"leaf": True}
+    for _ in range(depth):
+        content = {"k": content}
+    return content
+
+
+async def test_content_too_deep_to_hash_is_still_validated_not_dropped() -> None:
+    orchestrator = BatchProcessorOrchestrator()
+    validator = _RecordingValidator()
+    deep = _nested(600)
+
+    response = await orchestrator.process_batch(_batch(_item(deep), _item(FORBIDDEN)), validator)
+
+    assert len(validator.seen) == 2
+    assert [i.valid for i in response.items] == [True, False]
+
+
 async def test_out_of_range_value_does_not_inherit_an_in_range_verdict() -> None:
     orchestrator = BatchProcessorOrchestrator()
     seen: list[Any] = []

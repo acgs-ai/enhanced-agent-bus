@@ -94,7 +94,8 @@ class BatchRequestQueue:
                 separators=(",", ":"),
                 default=_refuse_ambiguous_value,
             )
-        except (TypeError, ValueError, AttributeError):
+        except (TypeError, ValueError, AttributeError, RecursionError):
+            # RecursionError: content nested too deep to walk. Still validated, as unique.
             return None
         # SHA-256, not a short non-cryptographic hash: a collision would hand one
         # item another item's verdict.
