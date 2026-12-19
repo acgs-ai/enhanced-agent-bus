@@ -383,10 +383,10 @@ class SchemaMigrator:
         if transform is not None:
             transformed = transform(transformed)
         else:
-            new_field_map = {field.name: field for field in new_schema.fields}
-            for field_name, field in new_field_map.items():
-                if field_name not in transformed and field.default is not None:
-                    transformed[field_name] = field.default
+            new_field_map = {field_def.name: field_def for field_def in new_schema.fields}
+            for field_name, field_def in new_field_map.items():
+                if field_name not in transformed and field_def.default is not None:
+                    transformed[field_name] = field_def.default
 
         transformed["_schema_version"] = to_version
         transformed["_constitutional_hash"] = CONSTITUTIONAL_HASH
