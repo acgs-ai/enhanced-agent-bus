@@ -426,14 +426,14 @@ class TestCacheManagement:
         orc.clear_cache()
         assert orc.get_cache_size() == 0
 
-    async def test_cache_grows_after_processing(self):
+    async def test_no_dedup_state_is_kept_after_processing(self):
         orc = BatchProcessorOrchestrator()
         items = [make_item(content={"id": i}) for i in range(3)]
         batch = make_batch(items=items)
 
         await orc.process_batch(batch, valid_process_func)
 
-        assert orc.get_cache_size() == 3
+        assert orc.get_cache_size() == 0
 
     async def test_clear_cache_resets_size(self):
         orc = BatchProcessorOrchestrator()
@@ -672,37 +672,38 @@ class TestGovernanceErrorMessage:
 
 
 # ---------------------------------------------------------------------------
-# All-deduplicated path: BatchResponseItem with cached=True
+# Resubmitted items: dedup is per batch, so an earlier batch decides nothing
 # ---------------------------------------------------------------------------
 
 
-class TestAllDeduplicatedPath:
-    async def test_all_cached_items_have_valid_true(self):
-        """When unique_items is empty (all deduplicated), items must have valid=True."""
+class TestResubmittedItemsAreValidatedAgain:
+    async def test_item_seen_in_an_earlier_batch_is_validated_again(self):
+        """An earlier accept must not be replayed: the second batch gets its own verdict."""
         orc = BatchProcessorOrchestrator()
         item = make_item(content={"unique": "first"})
 
-        # First call populates dedup cache
         batch1 = make_batch(items=[item])
-        await orc.process_batch(batch1, valid_process_func)
+        first = await orc.process_batch(batch1, valid_process_func)
 
-        # Second call: same item — dedup cache hit, unique_items == []
         batch2 = BatchRequest(
-            batch_id="batch-cached",
+            batch_id="batch-resubmitted",
             items=[item],
             constitutional_hash=VALID_HASH,
         )
+        calls = []
 
-        async def should_not_be_called(it):
-            raise AssertionError("process_func should not be called for cached items")
+        async def now_rejects(it):
+            calls.append(it)
+            return ValidationResult(is_valid=False, errors=["policy now denies"])
 
-        response = await orc.process_batch(batch2, should_not_be_called)
+        response = await orc.process_batch(batch2, now_rejects)
 
+        assert first.items[0].valid is True
+        assert len(calls) == 1
         assert len(response.items) == 1
-        assert response.items[0].valid is True
-        assert response.items[0].constitutional_validated is True
+        assert response.items[0].valid is False
 
-    async def test_all_cached_items_have_deduplicated_metadata(self):
+    async def test_resubmitted_item_result_is_never_a_placeholder(self):
         orc = BatchProcessorOrchestrator()
         item = make_item(content={"k": "cached_meta"})
 
@@ -710,16 +711,18 @@ class TestAllDeduplicatedPath:
         await orc.process_batch(batch1, valid_process_func)
 
         batch2 = BatchRequest(
-            batch_id="batch-cached-2",
+            batch_id="batch-resubmitted-2",
             items=[item],
             constitutional_hash=VALID_HASH,
         )
-        response = await orc.process_batch(batch2, AsyncMock())
+        process = AsyncMock(return_value=ValidationResult(is_valid=True))
+        response = await orc.process_batch(batch2, process)
 
-        assert response.items[0].validation_result == {"deduplicated": True, "cached": True}
+        process.assert_awaited_once()
+        assert response.items[0].validation_result != {"deduplicated": True, "cached": True}
 
-    async def test_all_cached_multiple_items_same_content(self):
-        """Multiple items, all cached, all returned in correct order."""
+    async def test_identical_items_in_one_batch_are_validated_once(self):
+        """Three identical items after an earlier batch: one validation, three results."""
         orc = BatchProcessorOrchestrator()
         item = make_item(content={"same": "content"})
 
@@ -727,12 +730,14 @@ class TestAllDeduplicatedPath:
         await orc.process_batch(batch1, valid_process_func)
 
         batch2 = BatchRequest(
-            batch_id="batch-all-cached",
+            batch_id="batch-in-batch-dupes",
             items=[item, item, item],
             constitutional_hash=VALID_HASH,
         )
-        response = await orc.process_batch(batch2, AsyncMock())
+        process = AsyncMock(return_value=ValidationResult(is_valid=True))
+        response = await orc.process_batch(batch2, process)
 
+        process.assert_awaited_once()
         assert len(response.items) == 3
         for resp_item in response.items:
             assert resp_item.valid is True

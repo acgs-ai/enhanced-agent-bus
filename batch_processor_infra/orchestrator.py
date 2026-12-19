@@ -91,29 +91,17 @@ class BatchProcessorOrchestrator:
         unique_items, index_mapping = self.queue.deduplicate_requests(batch_request)
         deduplicated_count = len(batch_request.items) - len(unique_items)
 
-        if not unique_items:
-            # All items were deduplicated - create placeholder results
-            # This happens when all items have been seen in previous batches
-            from enhanced_agent_bus.models import BatchItemStatus, BatchResponseItem
+        # Every result below comes from process_func. A duplicate shares the verdict
+        # of the identical item validated in this same batch, and nothing else.
+        tasks = [self.workers.process_item(item, process_func) for item in unique_items]
+        unique_results = await asyncio.gather(*tasks)
 
-            final_items = [
-                BatchResponseItem(
-                    request_id=item.request_id,
-                    status=BatchItemStatus.SUCCESS.value,
-                    valid=True,
-                    validation_result={"deduplicated": True, "cached": True},
-                    constitutional_validated=True,
-                )
-                for item in batch_request.items
-            ]
-        else:
-            tasks = [self.workers.process_item(item, process_func) for item in unique_items]
-            unique_results = await asyncio.gather(*tasks)
-
-            final_items = []
-            for orig_idx in range(len(batch_request.items)):
-                unique_idx = index_mapping[orig_idx]
-                final_items.append(unique_results[unique_idx])
+        final_items = []
+        for orig_idx, item in enumerate(batch_request.items):
+            result = unique_results[index_mapping[orig_idx]]
+            if result.request_id != item.request_id:
+                result = result.model_copy(update={"request_id": item.request_id}, deep=True)
+            final_items.append(result)
 
         processing_time_ms = (time.time() - start_time) * 1000.0
         stats = self.metrics.calculate_batch_stats(

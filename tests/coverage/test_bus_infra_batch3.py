@@ -400,30 +400,26 @@ class TestBatchRequestQueue:
         assert mapping[0] == 0
         assert mapping[1] == 1
 
-    def test_cache_clear(self):
+    def test_cache_api_reports_no_state(self):
         q = BatchRequestQueue()
         batch = self._make_batch([self._make_item()])
         q.deduplicate_requests(batch)
-        assert q.get_cache_size() == 1
+        assert q.get_cache_size() == 0
         q.clear_cache()
         assert q.get_cache_size() == 0
 
-    def test_cache_overflow_auto_clears(self):
+    def test_later_batches_are_not_deduplicated_against_earlier_ones(self):
         q = BatchRequestQueue(max_cache_size=2)
-        # Fill cache to limit
         batch1 = self._make_batch([self._make_item("a"), self._make_item("b")])
         q.deduplicate_requests(batch1)
-        assert q.get_cache_size() == 2
-        # Add one more to push past max_cache_size
-        batch2 = self._make_batch([self._make_item("c")])
-        q.deduplicate_requests(batch2)
-        # Cache now has 3 entries (clear happens when >max_cache_size,
-        # but we only have exactly max_cache_size=2, so the check is `>`)
-        assert q.get_cache_size() == 3
-        # Now with 3 > 2, the next batch triggers the clear
-        batch3 = self._make_batch([self._make_item("d")])
-        q.deduplicate_requests(batch3)
-        assert q.get_cache_size() == 1
+        assert q.get_cache_size() == 0
+
+        # "b" was seen in batch1. It is still unique here, at its own index.
+        batch2 = self._make_batch([self._make_item("c"), self._make_item("b")])
+        unique, mapping = q.deduplicate_requests(batch2)
+        assert len(unique) == 2
+        assert mapping == {0: 0, 1: 1}
+        assert q.get_cache_size() == 0
 
     def test_batch_level_dedup_disabled(self):
         q = BatchRequestQueue(enable_deduplication=True)
@@ -644,23 +640,26 @@ class TestBatchProcessorOrchestrator:
         assert orch.get_cache_size() == 0
 
     @pytest.mark.asyncio
-    async def test_all_items_deduplicated(self):
-        """When all items are dupes of a previous batch, returns cached placeholders."""
+    async def test_item_from_a_previous_batch_is_processed_again(self):
+        """An item seen in a previous batch is validated again, never served a placeholder."""
         orch = BatchProcessorOrchestrator(max_concurrency=5)
         item = self._make_item("same")
         batch1 = BatchRequest(items=[item])
+        calls = []
 
         async def process(i):
+            calls.append(i)
             return ValidationResult(is_valid=True)
 
         with patch.object(orch.governance, "validate_batch_context") as mock_gov:
             mock_gov.return_value = MagicMock(is_valid=True)
             await orch.process_batch(batch1, process)
-            # Second batch with same item should be fully deduplicated
             batch2 = BatchRequest(items=[item])
             response = await orch.process_batch(batch2, process)
 
+        assert len(calls) == 2
         assert response.stats.total_items == 1
+        assert response.stats.deduplicated_count == 0
 
 
 # ---------------------------------------------------------------------------

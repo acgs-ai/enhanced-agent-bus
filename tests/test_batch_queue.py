@@ -43,7 +43,8 @@ class TestBatchRequestQueue:
         assert mapping[0] == 0
         assert mapping[1] == 0  # Duplicate of index 0
         assert mapping[2] == 1
-        assert queue.get_cache_size() == 2
+        # Nothing is kept once the batch has been deduplicated.
+        assert queue.get_cache_size() == 0
 
     def test_deduplication_disabled(self):
         queue = BatchRequestQueue(enable_deduplication=False)
@@ -63,7 +64,7 @@ class TestBatchRequestQueue:
         assert mapping == {0: 0, 1: 1, 2: 2}
         assert queue.get_cache_size() == 0
 
-    def test_clear_cache(self):
+    def test_no_state_survives_a_batch(self):
         queue = BatchRequestQueue()
         item = BatchRequestItem(
             from_agent="a", to_agent="b", content={"x": 1}, message_type=MessageType.EVENT
@@ -71,7 +72,12 @@ class TestBatchRequestQueue:
         batch = BatchRequest(batch_id="b1", items=[item])
 
         queue.deduplicate_requests(batch)
-        assert queue.get_cache_size() == 1
+        assert queue.get_cache_size() == 0
+
+        # The same item in a later batch is unique again, not a duplicate.
+        unique_items, mapping = queue.deduplicate_requests(batch)
+        assert unique_items == [item]
+        assert mapping == {0: 0}
 
         queue.clear_cache()
         assert queue.get_cache_size() == 0
